@@ -27,6 +27,9 @@ services:
         required: false
     environment:
       USE_OPENCL: "true"
+    # 商品画像に余白を足す前の元の画像（app/config.py の fit_backup_dir）
+    volumes:
+      - ./data/fit-originals:/app/data/fit-originals
     restart: unless-stopped
 
   # PiCar-X（85pi4）の猫の検出（app/snoo.py）。UDP 8710 で受ける。

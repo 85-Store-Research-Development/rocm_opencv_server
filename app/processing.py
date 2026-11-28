@@ -122,6 +122,35 @@ def fit_long_side(image: np.ndarray, max_side: int, device: bool = True) -> np.n
     return _to_host(cv2.resize(src, size, interpolation=cv2.INTER_AREA))
 
 
+# 比率がこれだけ違えば「そろっていない」とみなす（1638x2048 は 0.7998 で 4:5 とみなす）
+ASPECT_TOLERANCE = 0.005
+
+
+def needs_pad(width: int, height: int, aspect: float) -> bool:
+    """幅÷高さが aspect より細い（縦長すぎる）か。"""
+    return width / height < aspect - ASPECT_TOLERANCE
+
+
+def pad_to_aspect(image: np.ndarray, aspect: float, edge: int = 4) -> np.ndarray:
+    """縦長の画像の左右に余白を足し、幅÷高さを aspect にする（切り抜かない）。
+
+    aspect より細くない画像（正方形・横長・同じ比率）はそのまま返す。
+    余白の色は左右の縁（edge px の帯）の中央値。撮影の壁は場所ごとにむらがあるので、
+    決め打ちの色より継ぎ目が目立たない。透過のある画像は透明で埋める。
+    """
+    height, width = image.shape[:2]
+    if not needs_pad(width, height, aspect):
+        return image
+    extra = round(height * aspect) - width
+    left = extra // 2
+    if has_alpha(image):
+        color: tuple[int, ...] = (0, 0, 0, 0)
+    else:
+        band = np.concatenate([image[:, :edge], image[:, -edge:]], axis=1)
+        color = tuple(int(c) for c in np.median(band.reshape(-1, band.shape[-1]), axis=0))
+    return cv2.copyMakeBorder(image, 0, 0, left, extra - left, cv2.BORDER_CONSTANT, value=color)
+
+
 def gaussian_blur(image: np.ndarray, ksize: int, sigma: float) -> np.ndarray:
     if ksize % 2 == 0:
         raise ImageError("ksize は奇数で指定してください")

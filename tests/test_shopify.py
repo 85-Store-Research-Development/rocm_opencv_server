@@ -137,3 +137,64 @@ def test_auto_alt_label_recognizes_automatic_alts():
     assert shopify.auto_alt_label(f"{title}（2枚目）", title, 2) is None
     assert shopify.auto_alt_label("別の商品（正面）", title, 2) is None
     assert shopify.auto_alt_label(f"{title}（裏地のアップ）", title, 2) is None
+
+
+def _decode(data: bytes) -> np.ndarray:
+    return cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_UNCHANGED)
+
+
+def test_pad_to_aspect_adds_side_margins_in_edge_color():
+    image = np.full((2048, 1365, 3), 240, np.uint8)
+    image[:, 400:900] = 30  # 服（縁には掛からない）
+    padded = shopify.processing.pad_to_aspect(image, 0.8)
+    assert padded.shape == (2048, 1638, 3)
+    left = (1638 - 1365) // 2
+    # 元の画像は切らずにそのまま真ん中に入る
+    assert np.array_equal(padded[:, left : left + 1365], image)
+    # 余白は縁の色
+    assert (padded[:, :left] == 240).all() and (padded[:, left + 1365 :] == 240).all()
+
+
+def test_pad_to_aspect_keeps_wide_and_matching_images():
+    for height, width in [(1000, 1000), (1000, 1500), (2048, 1638), (1250, 1000)]:
+        image = np.zeros((height, width, 3), np.uint8)
+        assert shopify.processing.pad_to_aspect(image, 0.8) is image
+
+
+def test_pad_to_aspect_fills_transparent_png_with_transparency():
+    image = np.full((200, 100, 4), 255, np.uint8)
+    padded = shopify.processing.pad_to_aspect(image, 0.8)
+    assert padded.shape == (200, 160, 4)
+    assert (padded[:, :30, 3] == 0).all()
+
+
+def test_fit_image_pads_after_resizing():
+    data, mime_type = shopify.fit_image(_jpeg(2730, 4096), "image/jpeg", 2048, 90, 0.8)
+    assert mime_type == "image/jpeg"
+    assert _decode(data).shape == (2048, 1638, 3)
+
+
+def test_pad_aspect_targets_tall_images_and_keeps_originals(fake, client, tmp_path):
+    fake.media = {
+        m["id"]: m
+        for m in [
+            _media("1", 1365, 2048),
+            _media("2", 1638, 2048),
+            _media("3", 1000, 800),
+        ]
+    }
+    result = shopify.fit_product_images(client, None, 2048, 90, apply=False, pad_aspect=0.8)
+    assert [r.media_id for r in result.resized] == ["1"]
+
+    result = shopify.fit_product_images(
+        client, None, 2048, 90, apply=True, pad_aspect=0.8, backup_dir=str(tmp_path)
+    )
+    assert [f["id"] for f in fake.updated] == ["1"]
+    backup = tmp_path / "1.jpg"
+    assert _decode(backup.read_bytes()).shape == (2048, 1365, 3)
+
+
+def test_without_pad_aspect_tall_images_are_left_alone(fake, client):
+    fake.media = {"tall": _media("tall", 1365, 2048)}
+    result = shopify.fit_product_images(client, None, 2048, 90, apply=False)
+    assert result.resized == []

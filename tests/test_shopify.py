@@ -198,3 +198,13 @@ def test_without_pad_aspect_tall_images_are_left_alone(fake, client):
     fake.media = {"tall": _media("tall", 1365, 2048)}
     result = shopify.fit_product_images(client, None, 2048, 90, apply=False)
     assert result.resized == []
+
+
+def test_pad_to_aspect_follows_vertical_gradient_of_wall():
+    # 壁が下に行くほど暗い（一色で埋めると帯の継ぎ目が見える）
+    column = np.linspace(240, 180, 2048).astype(np.uint8)
+    image = np.repeat(column[:, None, None], 1365, axis=1).repeat(3, axis=2)
+    padded = shopify.processing.pad_to_aspect(image, 0.8)
+    left = (1638 - 1365) // 2
+    seam = np.abs(padded[:, left - 1].astype(int) - padded[:, left].astype(int))
+    assert seam.max() <= 2

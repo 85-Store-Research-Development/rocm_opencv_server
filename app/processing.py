@@ -131,24 +131,35 @@ def needs_pad(width: int, height: int, aspect: float) -> bool:
     return width / height < aspect - ASPECT_TOLERANCE
 
 
-def pad_to_aspect(image: np.ndarray, aspect: float, edge: int = 4) -> np.ndarray:
+def _edge_column(image: np.ndarray, side: slice, smooth: int) -> np.ndarray:
+    """縁の帯の行ごとの中央値を、上下になめらかにした1列（高さ x 1 x チャンネル）。"""
+    column = np.median(image[:, side].astype(np.float32), axis=1, keepdims=True)
+    # ハンガーや袖が縁に掛かった行の色が筋にならないよう、上下にならす
+    ksize = min(smooth, image.shape[0] // 2 * 2 - 1)
+    if ksize >= 3:
+        column = cv2.medianBlur(column.astype(np.uint8), min(ksize, 255) | 1).astype(np.float32)
+        column = cv2.GaussianBlur(column, (1, ksize | 1), 0).reshape(column.shape)
+    return np.clip(column.round(), 0, 255).astype(image.dtype)
+
+
+def pad_to_aspect(image: np.ndarray, aspect: float, edge: int = 8, smooth: int = 101) -> np.ndarray:
     """縦長の画像の左右に余白を足し、幅÷高さを aspect にする（切り抜かない）。
 
     aspect より細くない画像（正方形・横長・同じ比率）はそのまま返す。
-    余白の色は左右の縁（edge px の帯）の中央値。撮影の壁は場所ごとにむらがあるので、
-    決め打ちの色より継ぎ目が目立たない。透過のある画像は透明で埋める。
+    余白は、その側の縁（edge px の帯）の色を行ごとに延ばしたもの。撮影の壁は上下で明るさが
+    変わるので、一色で埋めると帯の継ぎ目が見える。透過のある画像は透明で埋める。
     """
     height, width = image.shape[:2]
     if not needs_pad(width, height, aspect):
         return image
     extra = round(height * aspect) - width
-    left = extra // 2
+    left, right = extra // 2, extra - extra // 2
     if has_alpha(image):
-        color: tuple[int, ...] = (0, 0, 0, 0)
-    else:
-        band = np.concatenate([image[:, :edge], image[:, -edge:]], axis=1)
-        color = tuple(int(c) for c in np.median(band.reshape(-1, band.shape[-1]), axis=0))
-    return cv2.copyMakeBorder(image, 0, 0, left, extra - left, cv2.BORDER_CONSTANT, value=color)
+        return cv2.copyMakeBorder(image, 0, 0, left, right, cv2.BORDER_CONSTANT, value=(0,) * 4)
+    edge = min(edge, width)
+    left_fill = np.repeat(_edge_column(image, slice(0, edge), smooth), left, axis=1)
+    right_fill = np.repeat(_edge_column(image, slice(width - edge, width), smooth), right, axis=1)
+    return np.concatenate([left_fill, image, right_fill], axis=1)
 
 
 def gaussian_blur(image: np.ndarray, ksize: int, sigma: float) -> np.ndarray:

@@ -162,6 +162,15 @@ def pad_to_aspect(image: np.ndarray, aspect: float, edge: int = 8, smooth: int =
     return np.concatenate([left_fill, image, right_fill], axis=1)
 
 
+def crop_to_aspect(image: np.ndarray, aspect: float) -> np.ndarray:
+    """真ん中の、幅÷高さが aspect のいちばん大きい範囲を切り抜く（縦長なら上下を削る）。"""
+    height, width = image.shape[:2]
+    w = min(width, round(height * aspect))
+    h = min(height, round(w / aspect))
+    left, top = (width - w) // 2, (height - h) // 2
+    return image[top : top + h, left : left + w]
+
+
 def gaussian_blur(image: np.ndarray, ksize: int, sigma: float) -> np.ndarray:
     if ksize % 2 == 0:
         raise ImageError("ksize は奇数で指定してください")

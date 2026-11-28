@@ -208,3 +208,35 @@ def test_pad_to_aspect_follows_vertical_gradient_of_wall():
     left = (1638 - 1365) // 2
     seam = np.abs(padded[:, left - 1].astype(int) - padded[:, left].astype(int))
     assert seam.max() <= 2
+
+
+def test_crop_to_aspect_trims_top_and_bottom_in_the_middle():
+    image = np.zeros((2048, 1365, 3), np.uint8)
+    image[:171] = 255  # 上の端（切られる）
+    cropped = shopify.processing.crop_to_aspect(image, 0.8)
+    assert cropped.shape == (1706, 1365, 3)
+    assert cropped[0].max() == 0
+
+
+def test_fit_image_crops_closeups_instead_of_padding():
+    data, _ = shopify.fit_image(_jpeg(1365, 2048), "image/jpeg", 2048, 90, 0.8, crop=True)
+    assert _decode(data).shape == (1706, 1365, 3)
+
+
+def test_only_closeups_are_cropped(fake, client):
+    fake.media = {
+        m["id"]: m
+        for m in [
+            {**_media("tag", 1365, 2048), "alt": "シャツ（タグのアップ）"},
+            {**_media("worn", 1365, 2048), "alt": "シャツ（着用）"},
+            {**_media("front", 1365, 2048), "alt": "シャツ（正面）"},
+            {**_media("unknown", 1365, 2048), "alt": "手で書いた説明"},
+        ]
+    }
+    result = shopify.fit_product_images(client, None, 2048, 90, apply=False, pad_aspect=0.8)
+    assert {r.media_id: r.crop for r in result.resized} == {
+        "tag": True,
+        "worn": False,
+        "front": False,
+        "unknown": False,
+    }

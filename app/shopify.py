@@ -235,6 +235,8 @@ ALT_LABELS = [
     *PART_LABELS.values(),
     "ディテール",
 ]  # fmt: skip
+# 4:5 にそろえるとき、余白を足さずに真ん中で切り抜く写真（アップ。服の全体・着用は切らない）
+CROP_LABELS = {*PART_LABELS.values(), "ディテール"}
 # 確からしさがこれ未満の向き・部分は使わず、「全体」「着用」「ディテール」とだけ書く
 MIN_VIEW_CONFIDENCE = 0.6
 MIN_PART_CONFIDENCE = 0.3
@@ -274,6 +276,8 @@ class Resized:
     url_after: str | None = None
     bytes_before: int | None = None
     bytes_after: int | None = None
+    # 4:5 にするとき切り抜くか（アップの写真）。False なら左右に余白を足す
+    crop: bool = False
 
 
 @dataclass
@@ -288,15 +292,24 @@ class FitResult:
 
 
 def fit_image(
-    data: bytes, mime_type: str, max_side: int, quality: int, pad_aspect: float | None = None
+    data: bytes,
+    mime_type: str,
+    max_side: int,
+    quality: int,
+    pad_aspect: float | None = None,
+    crop: bool = False,
 ) -> tuple[bytes, str]:
     """画像を縮め、色を sRGB にしてエンコードし直す。透過のある PNG は PNG のまま、ほかは JPEG。
 
-    pad_aspect（幅÷高さ）があれば、縮めたあとに左右に余白を足してその比率にする（切り抜かない）。
+    pad_aspect（幅÷高さ）があれば、その比率にそろえる。ふつうは縮めたあとに左右に余白を足し
+    （切り抜かない）、crop なら（アップの写真）真ん中で切り抜いてから縮める。
+    透過のある画像は切らない。
     縮小は CPU で行う（1枚ずつなら GPU との転送のほうが重い。4284x5712 で CPU 5ms・GPU 15ms）。
     """
 
     def fit(image):
+        if pad_aspect and crop and not processing.has_alpha(image):
+            image = processing.crop_to_aspect(image, pad_aspect)
         fitted = processing.fit_long_side(image, max_side, device=False)
         return processing.pad_to_aspect(fitted, pad_aspect) if pad_aspect else fitted
 
@@ -379,7 +392,13 @@ def fit_product_images(
             too_tall = pad_aspect is not None and processing.needs_pad(*size, pad_aspect)
             if (max(size) > max_side or too_tall) and media["id"] not in seen:
                 seen.add(media["id"])
-                item = Resized(product=product["handle"], media_id=media["id"], before=size)
+                label = auto_alt_label(media.get("alt") or "", product["title"], index)
+                item = Resized(
+                    product=product["handle"],
+                    media_id=media["id"],
+                    before=size,
+                    crop=too_tall and label in CROP_LABELS,
+                )
                 targets.append((item, image, media.get("mimeType") or ""))
         if missing:
             alts.append((product["handle"], missing))
@@ -388,7 +407,8 @@ def fit_product_images(
         for handle, files in alts:
             log(f"alt を入れる: {handle} {len(files)} 枚（{files[0]['alt']} など）")
         for item, _, _ in targets:
-            log(f"直す: {item.product} {item.media_id} {item.before[0]}x{item.before[1]}")
+            how = "切り抜く" if item.crop else "余白"
+            log(f"直す: {item.product} {item.media_id} {item.before[0]}x{item.before[1]} {how}")
         result.alt_filled = sum(len(files) for _, files in alts)
         result.resized = [item for item, _, _ in targets]
         return result
@@ -408,7 +428,9 @@ def fit_product_images(
         original = shopify.download(image["url"])
         if backup_dir:
             _save_original(backup_dir, item.media_id, mime_type, original)
-        data, mime_type = fit_image(original, mime_type, max_side, quality, pad_aspect)
+        data, mime_type = fit_image(
+            original, mime_type, max_side, quality, pad_aspect, crop=item.crop
+        )
         resource_url = shopify.stage_upload(
             data, _upload_filename(image["url"], mime_type), mime_type
         )

@@ -1,4 +1,7 @@
 """Shopify の商品画像のうち、長辺が上限を超えるものを縮めて差し替える。
+--pad-aspect 0.8 で、それより縦長の画像の左右に余白を足して 4:5 にする（既定は FIT_PAD_ASPECT）。
+差し替える前の元の画像は --backup-dir（既定は FIT_BACKUP_DIR）に残す。
+戻すのは scripts.shopify_restore_images。
 
 .env の SHOPIFY_* を読み込んで（docker では docker compose run --rm server python -m ...）、
   uv run --env-file .env python -m scripts.shopify_fit_images [--product <ID|ハンドル>] [--apply]
@@ -20,6 +23,10 @@ def main() -> None:
     parser.add_argument("--quality", type=int, default=settings.fit_quality)
     parser.add_argument("--fill-alt", action="store_true", help="空の alt を商品名で埋める")
     parser.add_argument("--workers", type=int, default=6, help="同時に処理する画像の数")
+    parser.add_argument(
+        "--pad-aspect", type=float, default=settings.fit_pad_aspect, help="幅÷高さ（0.8 = 4:5）"
+    )
+    parser.add_argument("--backup-dir", default=settings.fit_backup_dir)
     parser.add_argument("--apply", action="store_true")
     args = parser.parse_args()
 
@@ -31,7 +38,8 @@ def main() -> None:
         settings.shopify_admin_token,
     )
     mode = "実行します" if args.apply else "確認だけ（--apply で実行）"
-    print(f"{mode}: 長辺 {args.max_side}px まで")
+    pad = f"、幅÷高さ {args.pad_aspect} に余白を足す" if args.pad_aspect else ""
+    print(f"{mode}: 長辺 {args.max_side}px まで{pad}（元の画像は {args.backup_dir}）")
     searches = [shopify.product_search(p) for p in args.product] if args.product else [None]
     checked = resized = alt_filled = 0
     errors: list[str] = []
@@ -45,12 +53,14 @@ def main() -> None:
             fill_alt=args.fill_alt,
             workers=args.workers,
             log=print,
+            pad_aspect=args.pad_aspect,
+            backup_dir=args.backup_dir,
         )
         checked += result.checked
         resized += len(result.resized)
         alt_filled += result.alt_filled
         errors += result.errors
-    verb = "縮めた" if args.apply else "縮める"
+    verb = "直した" if args.apply else "直す"
     alt = (
         f"、alt を{'入れた' if args.apply else '入れる'}: {alt_filled} 枚" if args.fill_alt else ""
     )

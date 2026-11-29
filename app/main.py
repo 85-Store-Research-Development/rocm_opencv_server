@@ -106,6 +106,8 @@ class FitImagesRequest(BaseModel):
 def fit_shopify_product_images(body: FitImagesRequest):
     """商品の画像のうち、長辺が上限を超えるものを縮めて Shopify で差し替える（CMS から呼ぶ）。
 
+    FIT_PAD_ASPECT があれば、それより縦長の画像の左右に余白を足す
+    （元の画像は FIT_BACKUP_DIR に残す）。
     fillAlt なら、空の alt も商品名で埋める。
     """
     try:
@@ -116,6 +118,8 @@ def fit_shopify_product_images(body: FitImagesRequest):
             settings.fit_quality,
             apply=True,
             fill_alt=body.fillAlt,
+            pad_aspect=settings.fit_pad_aspect,
+            backup_dir=settings.fit_backup_dir,
         )
     except shopify.ShopifyError as e:
         raise HTTPException(502, str(e)) from e

@@ -122,6 +122,55 @@ def fit_long_side(image: np.ndarray, max_side: int, device: bool = True) -> np.n
     return _to_host(cv2.resize(src, size, interpolation=cv2.INTER_AREA))
 
 
+# 比率がこれだけ違えば「そろっていない」とみなす（1638x2048 は 0.7998 で 4:5 とみなす）
+ASPECT_TOLERANCE = 0.005
+
+
+def needs_pad(width: int, height: int, aspect: float) -> bool:
+    """幅÷高さが aspect より細い（縦長すぎる）か。"""
+    return width / height < aspect - ASPECT_TOLERANCE
+
+
+def _edge_column(image: np.ndarray, side: slice, smooth: int) -> np.ndarray:
+    """縁の帯の行ごとの中央値を、上下になめらかにした1列（高さ x 1 x チャンネル）。"""
+    column = np.median(image[:, side].astype(np.float32), axis=1, keepdims=True)
+    # ハンガーや袖が縁に掛かった行の色が筋にならないよう、上下にならす
+    ksize = min(smooth, image.shape[0] // 2 * 2 - 1)
+    if ksize >= 3:
+        column = cv2.medianBlur(column.astype(np.uint8), min(ksize, 255) | 1).astype(np.float32)
+        column = cv2.GaussianBlur(column, (1, ksize | 1), 0).reshape(column.shape)
+    return np.clip(column.round(), 0, 255).astype(image.dtype)
+
+
+def pad_to_aspect(image: np.ndarray, aspect: float, edge: int = 8, smooth: int = 101) -> np.ndarray:
+    """縦長の画像の左右に余白を足し、幅÷高さを aspect にする（切り抜かない）。
+
+    aspect より細くない画像（正方形・横長・同じ比率）はそのまま返す。
+    余白は、その側の縁（edge px の帯）の色を行ごとに延ばしたもの。撮影の壁は上下で明るさが
+    変わるので、一色で埋めると帯の継ぎ目が見える。透過のある画像は透明で埋める。
+    """
+    height, width = image.shape[:2]
+    if not needs_pad(width, height, aspect):
+        return image
+    extra = round(height * aspect) - width
+    left, right = extra // 2, extra - extra // 2
+    if has_alpha(image):
+        return cv2.copyMakeBorder(image, 0, 0, left, right, cv2.BORDER_CONSTANT, value=(0,) * 4)
+    edge = min(edge, width)
+    left_fill = np.repeat(_edge_column(image, slice(0, edge), smooth), left, axis=1)
+    right_fill = np.repeat(_edge_column(image, slice(width - edge, width), smooth), right, axis=1)
+    return np.concatenate([left_fill, image, right_fill], axis=1)
+
+
+def crop_to_aspect(image: np.ndarray, aspect: float) -> np.ndarray:
+    """真ん中の、幅÷高さが aspect のいちばん大きい範囲を切り抜く（縦長なら上下を削る）。"""
+    height, width = image.shape[:2]
+    w = min(width, round(height * aspect))
+    h = min(height, round(w / aspect))
+    left, top = (width - w) // 2, (height - h) // 2
+    return image[top : top + h, left : left + w]
+
+
 def gaussian_blur(image: np.ndarray, ksize: int, sigma: float) -> np.ndarray:
     if ksize % 2 == 0:
         raise ImageError("ksize は奇数で指定してください")

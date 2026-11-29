@@ -1,4 +1,5 @@
 """Shopify の商品画像を、長辺が上限に収まるように縮めて差し替える。
+縦長すぎる画像は、左右に余白を足して決まった比率（4:5 など）にする。
 
 差し替えは fileUpdate の originalSource で行う（MediaImage の ID・並び順・alt はそのまま）。
 85store-cms の src/shopify/client.ts・upload.ts と同じ作法で Admin GraphQL を呼ぶ。
@@ -8,7 +9,7 @@ import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass, field
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import urlparse
 
@@ -234,6 +235,8 @@ ALT_LABELS = [
     *PART_LABELS.values(),
     "ディテール",
 ]  # fmt: skip
+# 4:5 にそろえるとき、余白を足さずに真ん中で切り抜く写真（アップ。服の全体・着用は切らない）
+CROP_LABELS = {*PART_LABELS.values(), "ディテール"}
 # 確からしさがこれ未満の向き・部分は使わず、「全体」「着用」「ディテール」とだけ書く
 MIN_VIEW_CONFIDENCE = 0.6
 MIN_PART_CONFIDENCE = 0.3
@@ -273,6 +276,8 @@ class Resized:
     url_after: str | None = None
     bytes_before: int | None = None
     bytes_after: int | None = None
+    # 4:5 にするとき切り抜くか（アップの写真）。False なら左右に余白を足す
+    crop: bool = False
 
 
 @dataclass
@@ -286,19 +291,52 @@ class FitResult:
         return asdict(self)
 
 
-def fit_image(data: bytes, mime_type: str, max_side: int, quality: int) -> tuple[bytes, str]:
+def fit_image(
+    data: bytes,
+    mime_type: str,
+    max_side: int,
+    quality: int,
+    pad_aspect: float | None = None,
+    crop: bool = False,
+) -> tuple[bytes, str]:
     """画像を縮め、色を sRGB にしてエンコードし直す。透過のある PNG は PNG のまま、ほかは JPEG。
 
+    pad_aspect（幅÷高さ）があれば、その比率にそろえる。ふつうは縮めたあとに左右に余白を足し
+    （切り抜かない）、crop なら（アップの写真）真ん中で切り抜いてから縮める。
+    透過のある画像は切らない。
     縮小は CPU で行う（1枚ずつなら GPU との転送のほうが重い。4284x5712 で CPU 5ms・GPU 15ms）。
     """
+
+    def fit(image):
+        if pad_aspect and crop and not processing.has_alpha(image):
+            image = processing.crop_to_aspect(image, pad_aspect)
+        fitted = processing.fit_long_side(image, max_side, device=False)
+        return processing.pad_to_aspect(fitted, pad_aspect) if pad_aspect else fitted
+
     icc = processing.icc_profile(data)
     if mime_type == "image/png":
         image = processing.decode(data, keep_alpha=True)
         if processing.has_alpha(image):
-            fitted = processing.fit_long_side(image, max_side, device=False)
-            return processing.encode(processing.to_srgb(fitted, icc), "png"), "image/png"
-    fitted = processing.fit_long_side(processing.decode(data), max_side, device=False)
+            return processing.encode(processing.to_srgb(fit(image), icc), "png"), "image/png"
+    fitted = fit(processing.decode(data))
     return processing.encode(processing.to_srgb(fitted, icc), "jpeg", quality), "image/jpeg"
+
+
+def backup_path(backup_dir: str, media_id: str, mime_type: str) -> Path:
+    """差し替える前の元の画像の置き場所（gid://shopify/MediaImage/123 → <backup_dir>/123.jpg）。"""
+    ext = "png" if mime_type == "image/png" else "jpg"
+    return Path(backup_dir) / f"{media_id.rsplit('/', 1)[-1]}.{ext}"
+
+
+def _save_original(backup_dir: str, media_id: str, mime_type: str, data: bytes) -> None:
+    # いちばん最初の元の画像だけを残す（もう一度差し替えても上書きしない）
+    path = backup_path(backup_dir, media_id, mime_type)
+    if path.exists():
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_bytes(data)
+    tmp.replace(path)
 
 
 def _upload_filename(url: str, mime_type: str) -> str:
@@ -326,15 +364,21 @@ def fit_product_images(
     fill_alt: bool = False,
     workers: int = 6,
     log: Callable[[str], None] = lambda _: None,
+    pad_aspect: float | None = None,
+    backup_dir: str | None = None,
 ) -> FitResult:
     """長辺が max_side を超える商品画像を縮めて差し替え、fill_alt なら空の alt を商品名で埋める。
 
+    pad_aspect（幅÷高さ）があれば、それより縦長の画像も対象にして、左右に余白を足す。
+    backup_dir があれば、差し替える前の元の画像をそこに残す。
     apply が False なら数えるだけ。画像は workers 枚ずつ並列に処理する
     （時間のほとんどは Shopify とのやりとりと、差し替えた画像の処理待ち）。
     """
     result = FitResult()
     alts: list[tuple[str, list[dict]]] = []
     targets: list[tuple[Resized, dict, str]] = []
+    # 色違いの商品で共有している画像は、1回だけ差し替える
+    seen: set[str] = set()
     for product in shopify.products(search):
         missing = []
         for index, media in enumerate(product["media"]["nodes"]):
@@ -345,8 +389,16 @@ def fit_product_images(
             if fill_alt and not media.get("alt"):
                 missing.append({"id": media["id"], "alt": auto_alt(product["title"], index)})
             size = (image["width"], image["height"])
-            if max(size) > max_side:
-                item = Resized(product=product["handle"], media_id=media["id"], before=size)
+            too_tall = pad_aspect is not None and processing.needs_pad(*size, pad_aspect)
+            if (max(size) > max_side or too_tall) and media["id"] not in seen:
+                seen.add(media["id"])
+                label = auto_alt_label(media.get("alt") or "", product["title"], index)
+                item = Resized(
+                    product=product["handle"],
+                    media_id=media["id"],
+                    before=size,
+                    crop=too_tall and label in CROP_LABELS,
+                )
                 targets.append((item, image, media.get("mimeType") or ""))
         if missing:
             alts.append((product["handle"], missing))
@@ -355,7 +407,8 @@ def fit_product_images(
         for handle, files in alts:
             log(f"alt を入れる: {handle} {len(files)} 枚（{files[0]['alt']} など）")
         for item, _, _ in targets:
-            log(f"縮める: {item.product} {item.media_id} {item.before[0]}x{item.before[1]}")
+            how = "切り抜く" if item.crop else "余白"
+            log(f"直す: {item.product} {item.media_id} {item.before[0]}x{item.before[1]} {how}")
         result.alt_filled = sum(len(files) for _, files in alts)
         result.resized = [item for item, _, _ in targets]
         return result
@@ -373,7 +426,11 @@ def fit_product_images(
     def fit_one(target: tuple[Resized, dict, str]) -> tuple[dict, int, int]:
         item, image, mime_type = target
         original = shopify.download(image["url"])
-        data, mime_type = fit_image(original, mime_type, max_side, quality)
+        if backup_dir:
+            _save_original(backup_dir, item.media_id, mime_type, original)
+        data, mime_type = fit_image(
+            original, mime_type, max_side, quality, pad_aspect, crop=item.crop
+        )
         resource_url = shopify.stage_upload(
             data, _upload_filename(image["url"], mime_type), mime_type
         )
@@ -390,7 +447,7 @@ def fit_product_images(
         item.url_after = new_image["url"]
         result.resized.append(item)
         log(
-            f"縮めた: {label} → {item.after[0]}x{item.after[1]}"
+            f"直した: {label} → {item.after[0]}x{item.after[1]}"
             f"（{item.bytes_before // 1024}KB → {item.bytes_after // 1024}KB）"
         )
     return result

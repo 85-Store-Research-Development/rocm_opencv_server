@@ -25,6 +25,11 @@ class Settings:
     # 商品画像の長辺の上限（CMS の productPhotos と同じ 2048）と JPEG の品質
     fit_max_side: int = int(os.getenv("FIT_MAX_SIDE", "2048"))
     fit_quality: int = int(os.getenv("FIT_QUALITY", "90"))
+    # 商品画像を左右に余白を足してこの比率（幅÷高さ。0.8 = 4:5）にそろえる。空なら足さない。
+    # Instagram のカタログ広告・テーマの 4:5 のカードで、2:3 の写真の上下が切れないようにする
+    fit_pad_aspect: float | None = float(os.getenv("FIT_PAD_ASPECT") or 0) or None
+    # 余白を足す前の元の画像を残す場所（fileUpdate の差し替えは元に戻せないため）
+    fit_backup_dir: str = os.getenv("FIT_BACKUP_DIR", "data/fit-originals")
     # 写真の分類（Clef）を動かす場所。local（手元の GPU。既定）か workers-ai
     clef_backend: str = os.getenv("CLEF_BACKEND", "local")
     # 手元で動かすときの重みの場所（Hugging Face の Cloudflare/clef-flash をダウンロードしたもの）

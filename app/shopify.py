@@ -407,7 +407,9 @@ def fit_product_images(
         for handle, files in alts:
             log(f"alt を入れる: {handle} {len(files)} 枚（{files[0]['alt']} など）")
         for item, _, _ in targets:
-            how = "切り抜く" if item.crop else "余白"
+            w, h = item.before
+            too_tall = pad_aspect is not None and processing.needs_pad(w, h, pad_aspect)
+            how = "切り抜く" if item.crop else "余白" if too_tall else "縮める"
             log(f"直す: {item.product} {item.media_id} {item.before[0]}x{item.before[1]} {how}")
         result.alt_filled = sum(len(files) for _, files in alts)
         result.resized = [item for item, _, _ in targets]

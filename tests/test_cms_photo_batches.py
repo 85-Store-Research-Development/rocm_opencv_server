@@ -176,3 +176,16 @@ def test_try_read_tags_keeps_the_groups_when_the_reader_fails(monkeypatch, capsy
     batches.try_read_tags(items, [batches.Group()])
     assert items == [{"key": "g1"}]
     assert "タグは読めませんでした" in capsys.readouterr().out
+
+
+def test_unload_closes_a_local_clef_and_accepts_one_without_close(monkeypatch):
+    released = []
+    monkeypatch.setattr(batches, "release_gpu", lambda: released.append("gpu"))
+
+    class Local:
+        def close(self):
+            released.append("close")
+
+    batches.unload(Local())
+    batches.unload(object())  # Workers AI の Clef には close が無い
+    assert released == ["close", "gpu", "gpu"]

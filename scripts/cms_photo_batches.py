@@ -72,8 +72,10 @@ SAME_QUESTIONS = {
         ),
     }
 }
-# Clef（BF16）が使う VRAM の目安。空きがこれより少なければ見送る
-NEED_VRAM_BYTES = 21 * 1024**3
+# Clef（BF16）が使う VRAM。空きがこれより少なければ見送る。
+# 実測（2026-12-06・49 枚）: 読み込みで 17.8GiB、分け終わるまでの最大が 19.1GiB。
+# 21GiB にしていたら、画面（ブラウザなど）が 3GiB を超えて使うだけで、分け待ちのまま進まなかった
+NEED_VRAM_BYTES = int(19.5 * 1024**3)
 OUT = Path("data/photo-batches")
 
 
@@ -420,6 +422,17 @@ def release_gpu() -> None:
         pass
 
 
+def unload(model) -> None:
+    """Clef を GPU から下ろす（手元の Clef だけ。Workers AI は GPU を使わない）。
+
+    del では下りず（app/clef.py の LocalClef.close）、タグのモデルが毎回メモリ不足になっていた。
+    """
+    close = getattr(model, "close", None)
+    if close:
+        close()
+    release_gpu()
+
+
 def open_tag_reader():
     """タグを読むモデル。重みが無い・読み込めないときは None（タグは読まずに進める）。"""
     path = os.getenv("TAG_READER_MODEL_PATH", tag_reader.DEFAULT_MODEL_PATH)
@@ -473,8 +486,7 @@ def run_once(dry_run: bool, brand: bool) -> int:
     try:
         model = clef.from_settings(settings)
         groups, garments = build_groups(model, batch, queue, cms, brand)
-        del model  # Clef を GPU から下ろしてから、タグを読むモデルを載せる
-        release_gpu()
+        unload(model)  # Clef を GPU から下ろしてから、タグを読むモデルを載せる
         try_read_tags(groups, garments)
     except Exception as e:  # noqa: BLE001 失敗は CMS に知らせて、人が自分で分けられるようにする
         if not dry_run:

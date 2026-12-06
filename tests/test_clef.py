@@ -133,3 +133,20 @@ def test_ask_sends_state_questions_and_images():
     # 画像が無ければ images は送らない
     client.ask("文字だけ", {"q": {"type": "noul"}})
     assert "images" not in seen["body"]
+
+
+def test_local_clef_close_drops_the_weights():
+    class Cuda:
+        emptied = 0
+
+        def empty_cache(self):
+            self.emptied += 1
+
+    class Torch:
+        cuda = Cuda()
+
+    local = object.__new__(clef.LocalClef)  # 重みを読み込まずに作る
+    local._torch, local._model, local._processor = Torch, object(), object()
+    local.close()
+    assert local._model is None and local._processor is None
+    assert Torch.cuda.emptied == 1

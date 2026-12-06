@@ -1,3 +1,4 @@
+import json
 from datetime import UTC, datetime, timedelta
 
 import httpx2 as httpx
@@ -176,3 +177,61 @@ def test_try_read_tags_keeps_the_groups_when_the_reader_fails(monkeypatch, capsy
     batches.try_read_tags(items, [batches.Group()])
     assert items == [{"key": "g1"}]
     assert "タグは読めませんでした" in capsys.readouterr().out
+
+
+def test_unload_closes_a_local_clef_and_accepts_one_without_close(monkeypatch):
+    released = []
+    monkeypatch.setattr(batches, "release_gpu", lambda: released.append("gpu"))
+
+    class Local:
+        def close(self):
+            released.append("close")
+
+    batches.unload(Local())
+    batches.unload(object())  # Workers AI の Clef には close が無い
+    assert released == ["close", "gpu", "gpu"]
+
+
+RealCms = batches.Cms  # run_once の Cms を差し替える前の、本物のクラス
+
+
+def _cms(handler):
+    return RealCms(httpx.Client(transport=httpx.MockTransport(handler)))
+
+
+QUEUE = {"docs": [{"id": 14, "title": "撮影", "sources": [{"id": 1}]}]}
+
+
+def test_run_once_tells_the_cms_why_it_deferred(monkeypatch, capsys):
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append((request.method, request.url.path, request.content.decode()))
+        return httpx.Response(200, json=QUEUE if request.url.path.endswith("/queue") else {})
+
+    monkeypatch.setattr(batches, "Cms", lambda: _cms(handler))
+    monkeypatch.setattr(batches, "vram_free", lambda: 10 * 1024**3)
+    assert batches.run_once(dry_run=False, brand=False) == 0
+    assert [(m, p) for m, p, _ in calls] == [
+        ("GET", "/api/photoBatches/queue"),
+        ("POST", "/api/photoBatches/14/deferred"),  # 取らない（claim しない）
+    ]
+    assert "10.0GB" in json.loads(calls[1][2])["message"]
+    assert "見送ります" in capsys.readouterr().out
+
+
+def test_run_once_does_not_report_on_dry_run_and_survives_an_old_cms(monkeypatch):
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path)
+        if request.url.path.endswith("/deferred"):
+            return httpx.Response(404)  # 古い CMS には、この API が無い
+        return httpx.Response(200, json=QUEUE)
+
+    monkeypatch.setattr(batches, "Cms", lambda: _cms(handler))
+    monkeypatch.setattr(batches, "vram_free", lambda: 10 * 1024**3)
+    assert batches.run_once(dry_run=True, brand=False) == 0
+    assert calls == ["/api/photoBatches/queue"]
+    assert batches.run_once(dry_run=False, brand=False) == 0
+    assert calls[-1] == "/api/photoBatches/14/deferred"

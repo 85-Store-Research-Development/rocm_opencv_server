@@ -11,10 +11,11 @@
 
 - 1 分ごとに systemd のタイマー（deploy/cms-photo-batches.*）で起こす。
   分け待ちが無ければ Clef を読み込まずに終わる。GPU の空きが足りない（snoo などが使う）ときは、
-  その回は見送る（まとまりは分け待ちのまま）
+  その回は見送る（まとまりは分け待ちのまま）。見送ったことと理由は CMS に知らせ、
+  分け待ちの画面に出す（POST /:id/deferred。黙って待たせない）
 - 縮小版を作れない写真（422。写真でないファイルが上がったとき）は飛ばして、残りを分ける
 - CMS の API（src/photo-intake/batch-endpoints.ts）: GET /api/photoBatches/queue →
-  POST /:id/claim → POST /:id/result（失敗は /:id/error）。
+  POST /:id/claim → POST /:id/result（失敗は /:id/error、見送りは /:id/deferred）。
   写真は CMS の縮小版（/api/photoSources/:id/preview。DNG も JPEG で来る）
 - 分け方: 撮影時刻の順に並べ、次のどちらかで新しい商品にする
   1. 人が写っていない全体の正面（Clef: whole・view=front が確か）の写真が、すでに正面のある
@@ -72,8 +73,10 @@ SAME_QUESTIONS = {
         ),
     }
 }
-# Clef（BF16）が使う VRAM の目安。空きがこれより少なければ見送る
-NEED_VRAM_BYTES = 21 * 1024**3
+# Clef（BF16）が使う VRAM。空きがこれより少なければ見送る。
+# 実測（2026-12-06・49 枚）: 読み込みで 17.8GiB、分け終わるまでの最大が 19.1GiB。
+# 21GiB にしていたら、画面（ブラウザなど）が 3GiB を超えて使うだけで、分け待ちのまま進まなかった
+NEED_VRAM_BYTES = int(19.5 * 1024**3)
 OUT = Path("data/photo-batches")
 
 
@@ -268,6 +271,15 @@ def vram_free() -> int | None:
     return None
 
 
+def deferred_message(free: int) -> str:
+    """見送りの理由（CMS の分け待ちの画面にそのまま出る）。"""
+    free_gb, need_gb = free / 1024**3, NEED_VRAM_BYTES / 1024**3
+    return (
+        f"PC の GPU の空きが足りません（空き {free_gb:.1f}GB・必要 {need_gb:.1f}GB）。"
+        "PC でブラウザのタブや、GPU を使うアプリを閉じると空きます"
+    )
+
+
 class Cms:
     def __init__(self, http: httpx.Client | None = None):
         self.http = http or httpx.Client(timeout=120, follow_redirects=True)
@@ -293,6 +305,15 @@ class Cms:
             return False
         res.raise_for_status()
         return True
+
+    def deferred(self, batch_id: int, message: str) -> None:
+        """今回は取らずに見送ったことを知らせる（画面に理由を出すだけ。届かなくても続ける）。"""
+        try:
+            self.http.post(
+                f"{CMS_URL}/api/photoBatches/{batch_id}/deferred", json={"message": message}
+            )
+        except httpx.HTTPError as e:
+            print(f"見送りを CMS に知らせられませんでした: {e}", flush=True)
 
     def preview(self, path: str) -> bytes:
         res = self.http.get(f"{CMS_URL}{path}")
@@ -420,6 +441,17 @@ def release_gpu() -> None:
         pass
 
 
+def unload(model) -> None:
+    """Clef を GPU から下ろす（手元の Clef だけ。Workers AI は GPU を使わない）。
+
+    del では下りず（app/clef.py の LocalClef.close）、タグのモデルが毎回メモリ不足になっていた。
+    """
+    close = getattr(model, "close", None)
+    if close:
+        close()
+    release_gpu()
+
+
 def open_tag_reader():
     """タグを読むモデル。重みが無い・読み込めないときは None（タグは読まずに進める）。"""
     path = os.getenv("TAG_READER_MODEL_PATH", tag_reader.DEFAULT_MODEL_PATH)
@@ -466,6 +498,8 @@ def run_once(dry_run: bool, brand: bool) -> int:
     free = vram_free()
     if free is not None and free < NEED_VRAM_BYTES:
         print(f"GPU の空きが足りないので見送ります（空き {free / 1024**3:.1f}GB）", flush=True)
+        if not dry_run:
+            cms.deferred(batch["id"], deferred_message(free))
         return 0
     if not dry_run and not cms.claim(batch["id"]):
         print("ほかが取ったので見送ります", flush=True)
@@ -473,8 +507,7 @@ def run_once(dry_run: bool, brand: bool) -> int:
     try:
         model = clef.from_settings(settings)
         groups, garments = build_groups(model, batch, queue, cms, brand)
-        del model  # Clef を GPU から下ろしてから、タグを読むモデルを載せる
-        release_gpu()
+        unload(model)  # Clef を GPU から下ろしてから、タグを読むモデルを載せる
         try_read_tags(groups, garments)
     except Exception as e:  # noqa: BLE001 失敗は CMS に知らせて、人が自分で分けられるようにする
         if not dry_run:

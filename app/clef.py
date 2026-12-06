@@ -6,6 +6,7 @@ CLEF_BACKEND=workers-ai で Cloudflare Workers AI を使う（Clef。画像は b
 """
 
 import base64
+import gc
 import io
 import sys
 import threading
@@ -176,6 +177,17 @@ class LocalClef:
         self._systemone = systemone
         self._model, self._processor = load_release_model(path, device="cuda")
         self._lock = threading.Lock()
+
+    def close(self) -> None:
+        """GPU から下ろす（タグを読むモデルなどと順番に使うため）。
+
+        呼ぶ側の del だけでは下りないことがある: torch を最初に読み込むのがこの __init__ の中だと、
+        torch が読み込みのフレームを持ち続け、そこから self（と重み）が生きたままになる。
+        なので、重みへの参照をここで外す。
+        """
+        self._model = self._processor = None
+        gc.collect()
+        self._torch.cuda.empty_cache()
 
     def classify(self, image: bytes, content_type: str) -> PhotoLabels:
         return labels_from_answers(self.ask(STATE, QUESTIONS, [(image, content_type)]))

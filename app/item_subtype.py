@@ -152,7 +152,7 @@ def candidate_item(product_id: str, pred: dict) -> dict | None:
         if qid != CHOICE
     }
     return {
-        "productId": product_id,
+        "shopifyProductId": product_id,
         "handle": pred["handle"],
         "code": top["choice"],
         "confidence": top["confidence"],
@@ -162,7 +162,7 @@ def candidate_item(product_id: str, pred: dict) -> dict | None:
 
 
 def candidates_payload(predictions: dict, product_ids) -> dict:
-    """CMS の POST /api/products/item-subtype-candidates の本文。形が変わったらここだけ直す。"""
+    """CMS の POST /api/products/item-subtypes/candidates の本文。形が変わったらここだけ直す。"""
     items = [
         item
         for pid in product_ids
@@ -172,10 +172,10 @@ def candidates_payload(predictions: dict, product_ids) -> dict:
 
 
 def band_counts(items: list[dict], product_types: dict[str, str]) -> dict:
-    """細分類ごとの、確からしさの帯ごとの件数。product_types は productId → 品目。"""
+    """細分類ごとの、確からしさの帯ごとの件数。product_types は shopifyProductId → 品目。"""
     out: dict = {}
     for it in items:
-        key = f"{product_types.get(it['productId'], '?')}/{it['code']}"
+        key = f"{product_types.get(it['shopifyProductId'], '?')}/{it['code']}"
         for lo, hi in BANDS:
             if lo <= it["confidence"] < hi:
                 label = f"{lo}以上{hi}未満" if hi < 1 else f"{lo}以上"

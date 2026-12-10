@@ -9,7 +9,7 @@
 判定のあと、CMS に送る候補（写真だけの判定で、確からしさ 0.5 以上）を
 data/item-subtype/candidates.json に書き、細分類ごと・確からしさの帯ごとの件数を出す
 （既定は確認だけ）。--apply で CMS の
-POST /api/products/item-subtype-candidates に 50 件ずつ送る（CMS 側が上書き）。
+POST /api/products/item-subtypes/candidates に 50 件ずつ送る（CMS 側が上書き）。
 --subtypes を省くと、CMS の GET /api/products/product-types から語彙を読む。
 
 --mode photo は写真だけ、text は題名・説明・素材・採寸も渡す（ブランドは渡さない）、
@@ -183,16 +183,16 @@ def send_candidates(
     saved, skipped = 0, []
     for i in range(0, len(items), BATCH):
         res = http.post(
-            f"{CMS_URL}/api/products/item-subtype-candidates",
+            f"{CMS_URL}/api/products/item-subtypes/candidates",
             json={**payload, "items": items[i : i + BATCH]},
         )
         res.raise_for_status()
         body = res.json()
-        saved += body.get("saved", 0)
+        saved += body.get("updated", 0)
         skipped += body.get("skipped") or []
     print(f"入れた: {saved}  飛ばした: {len(skipped)}")
     for s in skipped:
-        print(f"  飛ばした {s.get('productId')}: {s.get('reason')}")
+        print(f"  飛ばした {s.get('ref')}: {s.get('reason')}")
 
 
 if __name__ == "__main__":

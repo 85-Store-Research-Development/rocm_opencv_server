@@ -142,7 +142,7 @@ def test_candidates_payload_shape_and_filters():
     )
     assert body["source"] == "clef" and body["version"] == item_subtype.VERSION
     assert body["items"][0] == {
-        "productId": "gid://1",
+        "shopifyProductId": "gid://1",
         "handle": "a",
         "code": "dress_shirt",
         "confidence": 0.86,
@@ -150,7 +150,7 @@ def test_candidates_payload_shape_and_filters():
         "aux": {"dressy": 1.75, "sleeve_short": 0.01, "napped": 0.2},
     }
     # photo の判定を使う（text の dress_shirt ではない）
-    assert [(i["productId"], i["code"]) for i in body["items"]] == [
+    assert [(i["shopifyProductId"], i["code"]) for i in body["items"]] == [
         ("gid://1", "dress_shirt"),
         ("gid://5", "flannel_shirt"),
     ]
@@ -163,9 +163,9 @@ def test_candidates_only_for_given_products():
 
 def test_band_counts():
     items = [
-        {"productId": "a", "code": "dress_shirt", "confidence": 0.6},
-        {"productId": "b", "code": "dress_shirt", "confidence": 0.8},
-        {"productId": "c", "code": "dress_shirt", "confidence": 0.95},
+        {"shopifyProductId": "a", "code": "dress_shirt", "confidence": 0.6},
+        {"shopifyProductId": "b", "code": "dress_shirt", "confidence": 0.8},
+        {"shopifyProductId": "c", "code": "dress_shirt", "confidence": 0.95},
     ]
     out = item_subtype.band_counts(items, {"a": "Shirts", "b": "Shirts", "c": "Shirts"})
     assert out == {"Shirts/dress_shirt": {"0.5以上0.8未満": 1, "0.8以上": 2}}

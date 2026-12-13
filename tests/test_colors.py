@@ -37,9 +37,10 @@ def test_nothing_when_main_color_is_unsure():
 def test_names_are_cms_options():
     # 85store-cms の src/shopify/taxonomy.ts の COLOR_PATTERNS にある名前だけを返す
     options = set(
-        "ブラック ホワイト グレー シルバー ベージュ ブラウン レッド ピンク ローズゴールド "
-        "オレンジ イエロー グリーン ターコイズ ブルー ネイビーブルー パープル "
-        "ストライプ チェック柄 プレード ドット フローラル ジオメトリック カモフラージュ 動物".split()
+        "ブラック ホワイト グレー シルバー ベージュ ブラウン レッド ピンク "
+        "ローズゴールド オレンジ イエロー グリーン ターコイズ ブルー ネイビーブルー "
+        "パープル ストライプ チェック柄 プレード ドット フローラル ジオメトリック "
+        "カモフラージュ 動物".split()
     )
     assert set(colors.COLOR_NAMES.values()) | set(colors.PATTERN_NAMES.values()) <= options
     assert set(colors.COLOR_NAMES) == set(colors.QUESTIONS["color"]["criteria"])

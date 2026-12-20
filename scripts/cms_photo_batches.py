@@ -27,6 +27,8 @@
 - 品目は CMS が渡す一覧（85crm の品目）から、全体の正面の写真で選ばせる
 - 状態メモの候補は scripts/shopify_condition_drafts.py と同じ質問・文の型
   （状態ランクはまだ無いので既定のしきい値）
+- カラー・柄は、正面・全体の写真から決める（app/colors.py。確かなものだけ colors として返し、
+  CMS が下書きを作るときに入れる）
 - ブランドは --brand のときだけ（登録されているブランドから選ばせる。
   当たり方を --eval-brands で測ってから使う）
 - タグの文字（ブランド名・素材・原産国・サイズ）は、Clef を GPU から下ろしてから Qwen3-VL で読む
@@ -48,7 +50,7 @@ from pathlib import Path
 import cv2
 import httpx2 as httpx
 
-from app import clef, processing, shopify, tag_reader
+from app import clef, colors, processing, shopify, tag_reader
 from app.config import settings
 from scripts import shopify_condition_drafts as condition
 
@@ -243,6 +245,20 @@ def judge_brand(model, group: Group, brands: list[dict]):
     return (brand["id"] if brand else None), confidence
 
 
+def judge_colors(model, group: Group) -> list[str]:
+    """カラー・柄（CMS の選択肢の名前）。全体の写真が無ければ決めない（アップは地の色を見誤る）。"""
+    images = colors.pick_images(
+        [{"label": p.label, "photo": p} for p in group.photos if p.kind != "closeup"]
+    )
+    if not images:
+        return []
+    pics = [
+        (i["photo"].small or downscale(i["photo"].image, CLASSIFY_WIDTH), "image/jpeg")
+        for i in images
+    ]
+    return colors.judge(model, pics)["colors"]
+
+
 def judge_condition(model, group: Group) -> dict:
     """shopify_condition_drafts.py と同じ聞き方（1 枚ずつ聞き、いちばん確かな答えを取る）。"""
     images = condition.pick_images([{"label": p.label, "photo": p} for p in group.photos])
@@ -394,6 +410,9 @@ def build_groups(
             item["brandConfidence"] = round(confidence, 3)
             if brand_id and confidence >= BRAND_CONFIDENCE:
                 item["brand"] = brand_id
+        found = judge_colors(model, group)
+        if found:
+            item["colors"] = found
         cond = judge_condition(model, group)
         if cond.get("draft"):
             item["conditionDraft"] = cond["draft"]
@@ -401,6 +420,7 @@ def build_groups(
         print(
             f"#{i} {len(group.photos)}枚  正面={'あり' if group.front else 'なし'}  "
             f"品目={item.get('productType', '-')}({item.get('productTypeConfidence', 0):.2f})  "
+            f"色={'・'.join(item.get('colors', [])) or '-'}  "
             f"状態={item.get('conditionDraft', '-')}",
             flush=True,
         )

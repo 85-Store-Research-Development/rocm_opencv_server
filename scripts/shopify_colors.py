@@ -150,7 +150,11 @@ def main() -> None:
     model = clef.from_settings(settings)
     results = []
     for product in targets:
-        r = judge(model, http, product)
+        try:
+            r = judge(model, http, product)
+        except httpx.HTTPError as e:  # 写真が消えている商品（URL が 404）で、全体を止めない
+            print(f"  （飛ばした: 写真を読めません {e}）"[:160], product["title"][:40], flush=True)
+            continue
         results.append(r)
         skipped = f"（入れない: {r.get('reason', '')}）"
         print(f"  {'・'.join(r['colors']) or skipped}  {r['probs']}  {r['title'][:40]}", flush=True)
